@@ -3,9 +3,11 @@ import main from '@/main'
 
 import { RouteLocationNormalizedLoaded, Router, useRoute, useRouter } from 'vue-router'
 import { Store, useStore } from 'vuex'
+import { ipcRenderer } from 'electron'
 import * as remote from '@electron/remote'
+import { normalizeLocalFileURL } from '@/filters/localFile'
 import { state as windowState } from './window'
-import { state as notificationsState, sendNotifierNotification } from './notifications'
+import { state as notificationsState, sendNotification } from './notifications'
 
 interface ChatObject {
   showNum: boolean
@@ -125,6 +127,7 @@ const fetchChatsHandler = (response: any) => {
   state.loading = false
   cacheMessages()
   windowState.status = 2
+  ipcRenderer.send('chats_loaded')
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -177,15 +180,13 @@ const newMessageHandler = (response: any) => {
       // this.lastNotificationGUID = messageData.guid
 
       const notificationOptions = {
-        appID: 'com.sgtaziz.WebMessage',
         title: messageData.name as string,
         message: (body == '' ? 'Attachment' : body) as string,
         sound: store?.state.systemSound as boolean,
-        icon: null as Nullable<string>,
       }
 
       if (document.hasFocus() && remote.getCurrentWindow().isVisible() && route?.params.id == messageData.personId) return
-      sendNotifierNotification(notificationOptions, messageData)
+      sendNotification(notificationOptions, messageData)
     } else if (messageData.sender != 1) {
       // console.log('Notifications are not supported on this system.')
     }
@@ -222,14 +223,13 @@ const newReactionHandler = (response: any) => {
     // this.lastNotificationGUID = reaction.guid
 
     const notificationOptions = {
-      appID: 'com.sgtaziz.WebMessage',
       title: chatData.author as string,
       message: reaction.text.replace(/\u{fffc}/gu, '') as string,
       sound: store?.state.systemSound as boolean,
     }
 
     if (document.hasFocus()) return
-    sendNotifierNotification(notificationOptions, reaction)
+    sendNotification(notificationOptions, reaction)
   } else if (reactions && reactions.length > 0 && reactions[0].sender != 1) {
     // console.log('Notifications are not supported on this system.')
   }
@@ -382,7 +382,7 @@ const connectWS = () => {
   state.chats = []
   store?.commit('resetMessages')
   router?.push('/').catch(() => {})
-  notificationsState.notifSound = new Audio(store?.state.notifSound)
+  notificationsState.notifSound = new Audio(normalizeLocalFileURL(store?.state.notifSound))
 
   const baseURI = store?.getters.baseURI
   if (connect) {
