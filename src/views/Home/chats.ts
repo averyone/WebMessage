@@ -1,10 +1,11 @@
-import { reactive, computed, ComputedRef, onMounted, getCurrentInstance, ComponentInternalInstance } from 'vue'
+import { reactive, computed, ComputedRef, watch, onMounted, getCurrentInstance, ComponentInternalInstance } from 'vue'
 import main from '@/main'
 
 import { RouteLocationNormalizedLoaded, Router, useRoute, useRouter } from 'vue-router'
 import { Store, useStore } from 'vuex'
 import { ipcRenderer } from 'electron'
 import * as remote from '@electron/remote'
+import ElectronStore from 'electron-store'
 import { normalizeLocalFileURL } from '@/filters/localFile'
 import { state as windowState } from './window'
 import { state as notificationsState, sendNotification } from './notifications'
@@ -32,6 +33,19 @@ const state = reactive({
   loading: false,
   search: '',
 })
+
+// Fetching the chats can take a while on phones with a long history, so the last known list is shown until it arrives
+const savedChats = new ElectronStore({ name: 'chats', configFileMode: 0o600 })
+const deviceAddress = () => `${store?.state.ipAddress}:${store?.state.port}`
+
+const getSavedChats = () => {
+  return savedChats.get('device') == deviceAddress() ? (savedChats.get('chats', []) as ChatObject[]) : []
+}
+
+const saveChats = () => {
+  if (windowState.status != 2) return
+  savedChats.set({ device: deviceAddress(), chats: state.chats.slice(0, state.limit) })
+}
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const filteredChats: ComputedRef<any> = computed(() => {
@@ -326,7 +340,7 @@ const onSocketDisconnect = (e: Event | CloseEvent) => {
 }
 
 const onSocketConnected = () => {
-  state.chats = []
+  state.chats = getSavedChats()
   state.offset = 0
   windowState.status = 1
   state.loading = false
@@ -423,6 +437,7 @@ export default () => {
   }
 
   init()
+  watch(() => state.chats, saveChats, { deep: true })
 
   const mounted = () => {
     const container = currentInstance?.refs.chats as Nullable<HTMLElement>

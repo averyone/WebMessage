@@ -41,17 +41,18 @@ function startServer() {
     res.end()
   })
   const wss = new WebSocketServer({ server })
+  const slow = { enabled: false }
   const send = (action, data) => wss.clients.forEach(client => client.send(Buffer.from(JSON.stringify({ action, data }))))
   wss.on('connection', (socket, req) => {
     assert(req.url.includes('auth=' + PASSWORD), 'client did not authenticate')
     socket.on('message', raw => {
       const request = JSON.parse(raw)
       received.push(request)
-      if (request.action === 'fetchChats') send('fetchChats', request.data.offset === '0' ? chats : [])
+      if (request.action === 'fetchChats' && !slow.enabled) send('fetchChats', request.data.offset === '0' ? chats : [])
       if (request.action === 'fetchMessages') send('fetchMessages', [message('m-' + request.data.id, request.data.id, 'Earlier message', now)])
     })
   })
-  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({ server, wss, send, received, avatarRequests, port: server.address().port })))
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve({ server, wss, send, slow, received, avatarRequests, port: server.address().port })))
 }
 
 async function until(description, check, timeout = 15000) {
@@ -159,6 +160,22 @@ async function main() {
     await new Promise(resolve => setTimeout(resolve, 1000))
     assert(await page.evaluate(() => location.hash.includes('bob@example.com')))
     pass('links opened while loading are not lost')
+
+    // A phone with a long history takes a while to answer
+    mock.slow.enabled = true
+    mock.received.length = 0
+    await page.reload()
+    await until('chats request', () => mock.received.some(request => request.action === 'fetchChats'))
+    await page.getByText('Hello from Alice').waitFor()
+    mock.send('fetchChats', [chat(1, 'alice@example.com', 'Newer from Alice', now + 3000)])
+    await page.getByText('Newer from Alice').waitFor()
+    assert.strictEqual(await page.getByText('Hello from Bob').count(), 0)
+    pass('saved chats are shown until the phone answers')
+
+    const chatsFile = path.join(userData, 'chats.json')
+    await until('chats to be saved', () => fs.readFileSync(chatsFile, 'utf8').includes('Newer from Alice'))
+    if (process.platform !== 'win32') assert.strictEqual(fs.statSync(chatsFile).mode & 0o777, 0o600)
+    pass('saved chats are updated and private')
 
     const child = app.process()
     const exited = new Promise(resolve => child.once('exit', resolve))
