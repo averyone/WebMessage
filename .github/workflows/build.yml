@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Mac
+            os: macos-latest
+            build: yarn build:mac
+            artifact: WebMessage-Mac
+          - name: PC
+            os: windows-latest
+            build: yarn build:win
+            artifact: WebMessage-PC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+      - run: yarn install --frozen-lockfile
+      - run: yarn tsc --noEmit
+      - run: ${{ matrix.build }}
+      - name: Check Mac signature
+        if: runner.os == 'macOS'
+        run: |
+          for app in build/mac*/WebMessage.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            lipo -archs "$app/Contents/MacOS/WebMessage"
+          done
+      - run: yarn test:smoke
+      - uses: actions/upload-artifact@v4
+        if: matrix.artifact
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            build/*.dmg
+            build/*.zip
+            build/*.exe
+          if-no-files-found: error
+          retention-days: 30

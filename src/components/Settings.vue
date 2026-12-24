@@ -125,7 +125,7 @@
               <input type="checkbox" v-model="minimize" />
               <i></i>
               <div>
-                Close to tray
+                {{ process.platform === 'darwin' ? 'Close to menu bar' : 'Close to tray' }}
               </div>
             </label>
             <label class="switch" v-if="process.platform !== 'darwin'">
@@ -154,7 +154,7 @@
                 Select custom notification file:
               </div>
               <input type="file" name="soundFile" ref="soundFile" style="display: none;" @change="notifSoundChanged" accept="audio/*" />
-              <div class="fileBtn" @click.prevent="$refs.soundFile.click;">
+              <div class="fileBtn" @click.prevent="$refs.soundFile.click()">
                 Browse ({{
                   notifSound.includes('wm-audio')
                     ? 'Default'
@@ -183,7 +183,8 @@
 
 <script>
 import usbmux from 'usbmux'
-import { ipcRenderer } from 'electron'
+import { ipcRenderer, webUtils } from 'electron'
+import { toLocalFileURL } from '@/filters/localFile'
 import Tooltip from '@/components/Tooltip.vue'
 
 export default {
@@ -221,6 +222,14 @@ export default {
       activeView: 'tweak',
     }
   },
+  computed: {
+    tunnelHint() {
+      // macOS talks to iOS devices natively, other platforms need the driver that ships with iTunes
+      return process.platform === 'darwin'
+        ? 'Ensure that your device is plugged in, unlocked, and that you have trusted this computer.'
+        : 'Ensure that your device is plugged in and that you have iTunes installed.'
+    },
+  },
   beforeUnmount() {
     if (this.relay) {
       try {
@@ -234,9 +243,7 @@ export default {
     notifSoundChanged(e) {
       if (e.target.files && e.target.files[0]) {
         const file = e.target.files[0]
-        const path = 'local-file://' + file.path
-
-        this.notifSound = path
+        this.notifSound = toLocalFileURL(webUtils.getPathForFile(file))
       }
     },
     toggleTunnel() {
@@ -271,7 +278,7 @@ export default {
       this.relay = new usbmux.Relay(this.port, this.port)
         .on('error', err => {
           if (err.message.includes('No devices connected')) {
-            this.relayMessage = 'Error: No device is attached. Ensure that your device is plugged in and that you have iTunes installed.'
+            this.relayMessage = 'Error: No device is attached. ' + this.tunnelHint
             this.relayStatus = 0
             this.$store.commit('setIPAddress', this.ipAddress)
             this.$emit('saved')
@@ -280,7 +287,7 @@ export default {
         })
         .on('warning', err => {
           if (err.message.includes('No devices connected')) {
-            this.relayMessage = 'Error: No device is attached. Ensure that your device is plugged in and that you have iTunes installed.'
+            this.relayMessage = 'Error: No device is attached. ' + this.tunnelHint
             this.relayStatus = 0
             this.$store.commit('setIPAddress', this.ipAddress)
             this.$emit('saved')

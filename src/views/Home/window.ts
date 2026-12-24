@@ -70,8 +70,7 @@ const maximizeWindow = () => {
   }, 50)
 }
 
-const onMove = (e: Electron.Event) => {
-  e.preventDefault()
+const onMove = () => {
   if (state.maximizing) return
   if (state.maximized) {
     state.win?.restore()

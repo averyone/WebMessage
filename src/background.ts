@@ -1,7 +1,6 @@
 'use strict'
 
-import { app, protocol, BrowserWindow, ipcMain, Tray, Menu, dialog } from 'electron'
-import { createProtocol } from 'vue-cli-plugin-electron-builder/lib'
+import { app, BrowserWindow, ipcMain, Tray, Menu, dialog, nativeImage, Notification } from 'electron'
 import installExtension from 'electron-devtools-installer'
 import path from 'path'
 import contextMenu from 'electron-context-menu'
@@ -11,31 +10,29 @@ import localShortcut from 'electron-localshortcut'
 import AutoLaunch from 'auto-launch'
 import axios from 'axios'
 import * as remoteMain from '@electron/remote/main'
+import { registerSchemes, registerProtocolHandlers } from './protocols'
 
 remoteMain.initialize()
 const isDevelopment = process.env.NODE_ENV !== 'production'
+const isMac = process.platform === 'darwin'
 const persistentStore = new Store()
 const autoLauncher = new AutoLaunch({
   name: 'WebMessage',
   isHidden: true,
 })
-const startMinimized = (process.argv || []).indexOf('--hidden') !== -1
+let startMinimized = process.argv.includes('--hidden')
 
 let tray: Nullable<Tray> = null
 let win: Nullable<BrowserWindow> = null
 let rightClickedMessage: Nullable<object> = null
 let isQuitting = false
+let chatsLoaded = false
+let pendingChat: Nullable<string> = null
+// Notifications must stay referenced, otherwise their click handlers get garbage collected
+const activeNotifications = new Set<Notification>()
 
 // Scheme must be registered before the app is ready
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: 'app',
-    privileges: {
-      secure: true,
-      standard: true,
-    },
-  },
-])
+registerSchemes()
 
 contextMenu({
   prepend: () => [
@@ -61,7 +58,6 @@ async function loadURL() {
     // autoUpdater.logger = require('electron-log')
     // autoUpdater.logger.transports.file.level = 'info'
   } else {
-    createProtocol('app')
     // Load the index.html when not in development
     win.loadURL('app://./index.html')
   }
@@ -100,10 +96,6 @@ async function createWindow() {
 
   loadURL()
 
-  win.on('maximize', (e: Event) => {
-    e.preventDefault()
-  })
-
   win.on('close', (e: Event) => {
     if (isQuitting || !persistentStore.get('minimize', true)) {
       app.quit()
@@ -126,7 +118,11 @@ async function createWindow() {
     if (win) win.webContents.send('update_downloaded')
   })
 
+  // macOS does not pass arguments to login items, it reports how the app was opened instead
+  if (isMac && app.getLoginItemSettings().wasOpenedAtLogin) startMinimized = true
+
   if (startMinimized) {
+    startMinimized = false
     win.setSkipTaskbar(true)
     win.hide()
     if (app.dock) app.dock.hide()
@@ -154,7 +150,7 @@ async function createWindow() {
           method: 'GET',
           url: itemURL,
           responseType: 'stream',
-          httpsAgent: https.Agent({ rejectUnauthorized: false }),
+          httpsAgent: new https.Agent({ rejectUnauthorized: false }),
         }).then(({ data, headers }) => {
           if (!win) return
           const totalBytes = headers['content-length']
@@ -197,6 +193,22 @@ function showWin() {
   }
 }
 
+function openChat(personId: string) {
+  showWin()
+  if (win && chatsLoaded) win.webContents.send('navigateChat', personId)
+  else pendingChat = personId // Sent by chats_loaded
+}
+
+function getChatFromURL(url?: string) {
+  if (!url || !url.startsWith('webmessage:')) return null
+  const personId = url.replace(/^webmessage:(\/\/)?/, '').trim()
+  try {
+    return decodeURIComponent(personId) || null
+  } catch {
+    return personId || null
+  }
+}
+
 function registerShortcuts() {
   const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9, 'N']
 
@@ -210,6 +222,21 @@ function registerShortcuts() {
 if (!persistentStore.get('acceleration', true)) {
   app.disableHardwareAcceleration()
 }
+
+// Cmd+Q, the Dock menu and system shutdown all quit without going through our own menu.
+// Without this, the window's close handler would hide the window and cancel the quit.
+app.on('before-quit', () => {
+  isQuitting = true
+})
+
+// macOS delivers webmessage: links through this event rather than as an argument
+app.on('open-url', (event, url) => {
+  event.preventDefault()
+  const personId = getChatFromURL(url)
+  if (!personId) return
+  if (win) openChat(personId)
+  else pendingChat = personId
+})
 
 // Quit when all windows are closed.
 app.on('window-all-closed', () => {
@@ -267,9 +294,40 @@ if (isDevelopment) {
 app.commandLine.appendSwitch('ignore-certificate-errors', 'true')
 
 ipcMain.on('loaded', () => {
-  autoUpdater.checkForUpdatesAndNotify()
+  autoUpdater.checkForUpdatesAndNotify().catch(err => {
+    console.error('Could not check for updates:', err)
+  })
   if (win) win.webContents.send('win_id', win.id)
   registerShortcuts()
+})
+
+// Connecting resets the view, so a chat can only be opened once the list has arrived
+ipcMain.on('chats_loaded', () => {
+  chatsLoaded = true
+  if (win && pendingChat) win.webContents.send('navigateChat', pendingChat)
+  pendingChat = null
+})
+
+ipcMain.on('show_notification', (event, args: { title: string; body: string; silent: boolean; personId: string; icon?: Uint8Array }) => {
+  let icon = args.icon ? nativeImage.createFromBuffer(Buffer.from(args.icon)) : nativeImage.createEmpty()
+  // macOS already shows the app icon next to every notification
+  if (icon.isEmpty() && !isMac) icon = nativeImage.createFromPath(path.join(__static, 'icon.png'))
+
+  const notification = new Notification({ title: args.title, body: args.body, silent: args.silent, icon })
+  const release = () => activeNotifications.delete(notification)
+
+  notification.on('click', () => {
+    release()
+    openChat(args.personId)
+  })
+  notification.on('close', release)
+  notification.on('failed', (e, error) => {
+    release()
+    console.error('Could not show notification:', error)
+  })
+
+  activeNotifications.add(notification)
+  notification.show()
 })
 
 ipcMain.on('rightClickMessage', (event, args) => {
@@ -288,6 +346,13 @@ ipcMain.on('restart_app', () => {
 })
 
 ipcMain.on('startup_check', () => {
+  if (isMac) {
+    // Use the native login item API. In development this would register Electron itself.
+    const openAtLogin = persistentStore.get('launchOnStartup', false) as boolean
+    if (app.isPackaged && app.getLoginItemSettings().openAtLogin !== openAtLogin) app.setLoginItemSettings({ openAtLogin })
+    return
+  }
+
   autoLauncher
     .isEnabled()
     .then(function(isEnabled) {
@@ -321,6 +386,7 @@ function minimizeToTray() {
   win.setSkipTaskbar(true)
   win.hide()
   if (app.dock) app.dock.hide()
+  chatsLoaded = false
   loadURL()
 }
 
@@ -332,29 +398,7 @@ ipcMain.on('show_win', () => {
   showWin()
 })
 
-function registerLocalFileProtocols() {
-  protocol.registerFileProtocol('wm-audio', (request, callback) => {
-    const url = request.url.replace(/^wm-audio:\/\//, '')
-    // Decode URL to prevent errors when loading filenames with UTF-8 chars or chars like "#"
-    const decodedUrl = decodeURI(url) // Needed in case URL contains spaces
-    try {
-      return callback(path.join(__static, decodedUrl))
-    } catch (error) {
-      console.error('ERROR: registerLocalAudioProtocol: Could not get file path:', error)
-    }
-  })
-
-  protocol.registerFileProtocol('local-file', (request, callback) => {
-    const url = request.url.replace(/^local-file:\/\//, '')
-    // Decode URL to prevent errors when loading filenames with UTF-8 chars or chars like "#"
-    const decodedUrl = decodeURI(url) // Needed in case URL contains spaces
-    try {
-      return callback(decodedUrl)
-    } catch (error) {
-      console.error('ERROR: registerLocalAudioProtocol: Could not get file path:', error)
-    }
-  })
-
+function registerDeepLinkProtocol() {
   // If we are running a non-packaged version of the app && on windows
   if (isDevelopment && process.platform === 'win32') {
     // Set the path of electron.exe and your app.
@@ -374,18 +418,19 @@ if (!gotTheLock) {
   app.quit()
 } else {
   app.on('second-instance', (event, args) => {
-    showWin()
-    const uriLocation = args.pop() as string
-    const personId = uriLocation.split(':').pop()
-    if (!personId || personId.trim() == '') return
-    if (win) win.webContents.send('navigateChat', personId)
+    const personId = getChatFromURL(args.find(arg => arg.startsWith('webmessage:')))
+    if (personId) openChat(personId)
+    else showWin()
   })
 
   app.whenReady().then(() => {
+    registerProtocolHandlers()
+    registerDeepLinkProtocol()
+    pendingChat = pendingChat || getChatFromURL(process.argv.find(arg => arg.startsWith('webmessage:')))
     createWindow()
-    registerLocalFileProtocols()
 
-    tray = new Tray(path.join(__static, 'trayicon.png'))
+    // "Template" images are recolored by macOS to match the menu bar
+    tray = new Tray(path.join(__static, isMac ? 'trayTemplate.png' : 'trayicon.png'))
 
     const contextMenu = Menu.buildFromTemplate([
       {
