@@ -29,10 +29,14 @@ let store: Nullable<Store<any>> = null
 const state = reactive({
   chats: [] as ChatObject[],
   limit: 50,
+  shown: 50,
   offset: 0,
   loading: false,
+  allLoaded: false,
   search: '',
 })
+
+let requestedChats = 0
 
 // Fetching the chats can take a while on phones with a long history, so the last known list is shown until it arrives
 const savedChats = new ElectronStore({ name: 'chats', configFileMode: 0o600 })
@@ -52,22 +56,22 @@ const filteredChats: ComputedRef<any> = computed(() => {
   let chats = state.chats.slice().sort((a, b) => (b.date - a.date > 0 ? 1 : -1))
 
   if (chats.length > 0) {
-    chats = chats.reduce((r: ChatObject[], chat) => {
-      chat.showNum = false
+    const addresses: { [author: string]: Set<string> } = Object.create(null)
+    chats.forEach(chat => (addresses[chat.author] = addresses[chat.author] || new Set()).add(chat.address))
 
-      const duplicateIndex = chats.findIndex(obj => obj.author == chat.author && obj.address != chat.address)
-      if (duplicateIndex > -1 && !chat.address.startsWith('chat') && (chat.address.startsWith('+') || chat.address.includes('@'))) {
-        chat.showNum = true
-      }
-
-      r.push(chat)
-      return r
-    }, [])
+    chats.forEach(chat => {
+      chat.showNum =
+        addresses[chat.author].size > 1 &&
+        !chat.address.startsWith('chat') &&
+        (chat.address.startsWith('+') || chat.address.includes('@'))
+    })
   }
 
-  return chats.filter(chat => {
-    return chat.author.toLowerCase().includes(state.search.toLowerCase()) || chat.text.toLowerCase().includes(state.search.toLowerCase())
-  })
+  const search = state.search.toLowerCase()
+  chats = chats.filter(chat => chat.author.toLowerCase().includes(search) || chat.text.toLowerCase().includes(search))
+
+  // Drawing thousands of chats at once is slow, scrolling shows more
+  return chats.slice(0, state.shown)
 })
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -135,13 +139,21 @@ const cacheMessages = () => {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const fetchChatsHandler = (response: any) => {
   const data = response.data
-  if (state.offset == 0) state.chats = data
-  else state.chats.push(...data)
-  state.offset += state.limit
+  if (state.offset == 0) {
+    state.chats = data
+    cacheMessages()
+  } else {
+    // A new chat on the phone shifts the pages, so some can arrive twice
+    const known = new Set(state.chats.map(chat => chat.personId))
+    state.chats.push(...data.filter((chat: ChatObject) => !known.has(chat.personId)))
+  }
+  state.offset += data.length
+  state.allLoaded = data.length < requestedChats
   state.loading = false
-  cacheMessages()
   windowState.status = 2
   ipcRenderer.send('chats_loaded')
+  // eslint-disable-next-line @typescript-eslint/no-use-before-define
+  if (state.search) fetchOlderChats()
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -355,17 +367,23 @@ const fetchChats = () => {
   if (socket && socket.readyState == 1) {
     if (state.loading || !route) return
     state.loading = true
+    // A search needs every chat. Bigger pages get there sooner, but the phone can't load messages during one.
+    requestedChats = state.search && state.offset > 0 ? 200 : state.limit
 
     sendSocket({
       action: 'fetchChats',
       data: {
         offset: `${state.offset}`,
-        limit: `${state.limit}`,
+        limit: `${requestedChats}`,
       },
     })
   } else {
     setTimeout(fetchChats, 1000)
   }
+}
+
+const fetchOlderChats = () => {
+  if (windowState.status == 2 && !state.allLoaded) fetchChats()
 }
 
 const deleteChat = (chat: ChatObject) => {
@@ -438,13 +456,22 @@ export default () => {
 
   init()
   watch(() => state.chats, saveChats, { deep: true })
+  watch(
+    () => state.search,
+    () => {
+      state.shown = state.limit
+      if (state.search) fetchOlderChats()
+    }
+  )
 
   const mounted = () => {
-    const container = currentInstance?.refs.chats as Nullable<HTMLElement>
+    const container = currentInstance?.refs.chatsContainer as Nullable<HTMLElement>
     if (container) {
       container.addEventListener('scroll', () => {
-        if (container.scrollTop + container.offsetHeight == container.scrollHeight && !state.loading) {
-          fetchChats()
+        // scrollTop can be fractional
+        if (container.scrollTop + container.offsetHeight >= container.scrollHeight - 1) {
+          if (filteredChats.value.length >= state.shown) state.shown += state.limit
+          if (state.chats.length < state.shown) fetchOlderChats()
         }
       })
     } else {
