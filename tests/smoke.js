@@ -48,7 +48,10 @@ function startServer() {
     socket.on('message', raw => {
       const request = JSON.parse(raw)
       received.push(request)
-      if (request.action === 'fetchChats' && !slow.enabled) send('fetchChats', request.data.offset === '0' ? chats : [])
+      if (request.action === 'fetchChats' && !slow.enabled) {
+        const offset = Number(request.data.offset)
+        send('fetchChats', chats.slice(offset, offset + Number(request.data.limit)))
+      }
       if (request.action === 'fetchMessages') send('fetchMessages', [message('m-' + request.data.id, request.data.id, 'Earlier message', now)])
     })
   })
@@ -85,6 +88,14 @@ async function main() {
     page.on('pageerror', error => console.log('  page error: ' + error.message))
     await page.getByText('Hello from Alice').waitFor({ timeout: 30000 })
     pass('connects and lists chats')
+
+    const search = page.locator('.searchContainer input')
+    await search.fill('ALICE')
+    await page.getByText('Hello from Bob').waitFor({ state: 'detached', timeout: 5000 })
+    assert.strictEqual(await page.getByText('Hello from Alice').count(), 1)
+    await search.fill('')
+    await page.getByText('Hello from Bob').waitFor()
+    pass('search filters the chats')
 
     const info = await app.evaluate(({ app: a }) => ({ arch: process.arch, packaged: a.isPackaged, name: a.getName() }))
     assert(info.packaged)
@@ -176,6 +187,49 @@ async function main() {
     await until('chats to be saved', () => fs.readFileSync(chatsFile, 'utf8').includes('Newer from Alice'))
     if (process.platform !== 'win32') assert.strictEqual(fs.statSync(chatsFile).mode & 0o777, 0o600)
     pass('saved chats are updated and private')
+
+    const many = Array.from({ length: 450 }, (_, i) => chat(i + 1, `person${i}@example.com`, `Message number ${i}.`, now - i * 1000))
+    chats.splice(0, chats.length, ...many)
+    mock.slow.enabled = false
+    mock.received.length = 0
+    const chatRequests = () => mock.received.filter(request => request.action === 'fetchChats').map(({ data }) => `${data.offset}+${data.limit}`)
+    const rows = page.locator('.chatContainer')
+    await page.reload()
+    await page.getByText('Message number 49.').waitFor()
+    await page.locator('.chatContainer', { hasText: 'Message number 3.' }).locator('.deleteChat').dispatchEvent('click')
+    await page.getByText('Yes', { exact: true }).click()
+    await page.getByText('Message number 3.').waitFor({ state: 'detached' })
+    assert(mock.received.some(request => request.action === 'deleteChat' && request.data.chatId === 'person3@example.com'))
+    pass('deleted chats leave the list')
+
+    // A new chat on the phone shifts the pages, so the last one arrives twice
+    chats.unshift(chat(999, 'new@example.com', 'New on the phone', now))
+    const scrollDown = () => page.locator('.chats').evaluate(list => (list.scrollTop = list.scrollHeight))
+    await scrollDown()
+    await page.getByText('Message number 50.').waitFor()
+    await scrollDown()
+    await page.getByText('Message number 98.').waitFor()
+    await until('third page', () => chatRequests().length === 3)
+    assert.strictEqual(await page.getByText('Message number 49.').count(), 1)
+    assert.deepStrictEqual(chatRequests(), ['0+50', '50+50', '100+50'])
+    pass('scrolling loads older chats')
+
+    await search.fill('PERSON449@')
+    await page.getByText('Message number 449.').waitFor()
+    assert.strictEqual(await rows.count(), 1)
+    assert.deepStrictEqual(chatRequests(), ['0+50', '50+50', '100+50', '150+200', '350+200'])
+    await search.fill('')
+    await until('first chats only', async () => (await rows.count()) === 50)
+    await search.fill('person')
+    await new Promise(resolve => setTimeout(resolve, 500))
+    assert.strictEqual(chatRequests().length, 5)
+    await search.fill('')
+    pass('search finds chats that were not loaded yet')
+
+    const buttons = await page.locator('.menuBtn').count()
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('update_downloaded'))
+    await until('update button', async () => (await page.locator('.menuBtn').count()) === buttons + 1)
+    pass('update button appears when an update is ready')
 
     const child = app.process()
     const exited = new Promise(resolve => child.once('exit', resolve))

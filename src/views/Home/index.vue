@@ -33,12 +33,12 @@
         <div class="menuBtn">
           <feather type="edit" stroke="rgba(36,132,255,0.65)" size="20" @click="chats.composeMessage"></feather>
         </div>
-        <div class="menuBtn" v-if="window.updateAvailable">
+        <div class="menuBtn" v-if="window.state.updateAvailable">
           <feather type="download" stroke="rgba(152,255,152,0.65)" size="20" @click="window.restart"></feather>
         </div>
       </div>
       <div class="searchContainer">
-        <input type="search" placeholder="Search" class="textinput" v-model="chats.search" />
+        <input type="search" placeholder="Search" class="textinput" v-model="chats.state.search" />
       </div>
       <div class="chats scrollable" ref="chatsContainer">
         <chat
@@ -52,7 +52,7 @@
           :docid="chat.docid"
           :showNum="chat.showNum"
           :isGroup="chat.personId.startsWith('chat') && !chat.personId.includes('@') && chat.personId.length >= 20"
-          @deleted="deleteChat(chat)"
+          @deleted="chats.deleteChat(chat)"
         />
       </div>
     </div>
