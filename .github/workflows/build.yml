@@ -21,10 +21,6 @@ jobs:
             os: macos-latest
             build: yarn build:mac
             artifact: WebMessage-Mac
-          # Only checks that the Intel version launches, the installer comes from the job above
-          - name: Mac (Intel launch test)
-            os: macos-15-intel
-            build: yarn build --mac dir --x64 --publish never
           - name: PC
             os: windows-latest
             build: yarn build:win

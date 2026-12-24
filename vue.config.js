@@ -50,8 +50,8 @@ module.exports = {
           category: 'public.app-category.social-networking',
           // The zip is what the auto updater downloads, the dmg is for people
           target: [
-            { target: 'dmg', arch: ['arm64', 'x64'] },
-            { target: 'zip', arch: ['arm64', 'x64'] },
+            { target: 'dmg', arch: ['arm64'] },
+            { target: 'zip', arch: ['arm64'] },
           ],
           // Without a Developer ID certificate, sign ad-hoc. Apple Silicon refuses to run unsigned apps.
           identity: hasMacCertificate ? undefined : '-',

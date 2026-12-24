@@ -10,11 +10,11 @@ If you would like to support my work, you can donate using [this link](https://p
 ![Screenshot 2](https://i.imgur.com/ioMiXOn.png)
 
 ## Requirements
-* **Mac:** macOS 13 or later, Apple Silicon or Intel
+* **Mac:** macOS 13 or later, Apple Silicon
 * **PC:** Windows 10 or later, 64-bit
 
 ## Installing on a Mac
-1. Open the `.dmg` that matches your Mac (`arm64` for Apple Silicon, `x64` for Intel) and drag WebMessage to Applications.
+1. Open the `.dmg` and drag WebMessage to Applications.
 2. Open it. Builds that are not signed with an Apple Developer ID are blocked the first time: go to **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
 3. Allow **local network** access when asked. WebMessage cannot reach your iPhone over Wi-Fi without it. You can change this later under **Privacy & Security > Local Network**.
 4. Allow **notifications** when asked.
@@ -37,7 +37,7 @@ Pick the platform with the command. Installers are written to `build/`.
 
 | Command | Builds | Run it on |
 | --- | --- | --- |
-| `yarn build:mac` | `.dmg` and `.zip`, for Apple Silicon and Intel | Mac |
+| `yarn build:mac` | `.dmg` and `.zip`, for Apple Silicon | Mac |
 | `yarn build:win` | `.exe` installer | Windows |
 | `yarn build:all` | Both of the above | Mac |
 | `yarn build` | The platform you are on | Any |
